@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Mapping, Protocol, Sequence, Tuple, cast
 
+from ..db.chroma_client import ChromaClient
 from ..db.sqlite_client import SQLiteClient
 from .embedding_gateway import EmbeddingGateway
 from .technique_utils import compose_embedding_text
@@ -41,10 +42,20 @@ class TechniqueVectorSearch:
         self, normalized_text: str, query_embedding: List[float] | None
     ) -> List[Dict[str, Any]]:
         """Return Chroma candidates or score SQLite rows as a fallback."""
-        if self._chroma is not None and query_embedding is not None:
-            return self._search_chroma(query_embedding)
-
         stored = [dict(row) for row in self._sqlite.fetch_all()]
+        if (
+            self._chroma is not None
+            and query_embedding is not None
+            and (
+                not isinstance(self._chroma, ChromaClient)
+                or set(self._chroma.list_ids())
+                == {str(entry["name"]) for entry in stored}
+            )
+        ):
+            matches = self._search_chroma(query_embedding)
+            if matches:
+                return matches
+
         if not stored:
             return []
         if query_embedding is None or self._embedder is None:

@@ -11,6 +11,7 @@ from enum import StrEnum
 from typing import Any, Iterable, Mapping, Protocol, Sequence
 
 from src.core.preprocessor import ProblemPreprocessor
+from src.db.chroma_client import ChromaClient
 from src.db.sqlite_client import SQLiteClient
 from src.services.embedding_gateway import EmbeddingGateway
 from src.services.technique_utils import compose_embedding_text
@@ -135,8 +136,13 @@ class TechniqueSearchService:
             return []
 
         chroma = self._chroma
-        if chroma:
-            return self._semantic_rank_chroma(chroma, query_embedding, limit)
+        if chroma and (
+            not isinstance(chroma, ChromaClient)
+            or set(chroma.list_ids()) == {str(entry["name"]) for entry in entries}
+        ):
+            matches = self._semantic_rank_chroma(chroma, query_embedding, limit)
+            if matches:
+                return matches
         return self._semantic_rank_local(entries, query_embedding, limit)
 
     def _semantic_rank_chroma(

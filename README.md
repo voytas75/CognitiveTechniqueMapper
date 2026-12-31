@@ -8,8 +8,6 @@ Cognitive Technique Mapper (CTM) pairs real-world problem descriptions with the 
 # Python 3.12+; install the local SQLite-only CLI by default.
 uv sync --frozen
 
-# Optional: enable local Chroma embeddings for semantic retrieval.
-uv sync --extra chroma --frozen
 
 # Full development environment, including all optional integrations and test tools.
 uv sync --all-extras --frozen
@@ -69,12 +67,20 @@ The `--json` mode is also available for `feedback`; the explicit
 - Configurable workflows (`describe`, `analyze`, `explain`, `simulate`, `compare`, `feedback`, `interactive-flow`) that blend SQLite data, vector search, and LLM reasoning through `litellm`.
 - Shareable Markdown reports plus preference-aware recommendations backed by feedback loops and history inspection commands.
 - YAML-driven configuration for providers, models, and storage paths. Tracked `config.example/` templates initialize ignored local `config/*.yaml` on first use without overwriting existing settings.
-- Technique catalog lifecycle commands (`techniques list|add|update|import|export|refresh`) that keep SQLite and optional Chroma embeddings synchronized.
+- Technique catalog lifecycle commands (`techniques list|add|update|import|export|refresh`) that keep SQLite and the SQLite vector index synchronized.
 - Lightweight local-only FastAPI surface for registered orchestrator workflows, health checks, and optional GraphQL access; CLI-only flows such as `explain` remain outside the HTTP contract.
 
 ## Local API boundary
 
 The HTTP surface is a **local loopback development utility**, not a production deployment interface. Bind it only to `127.0.0.1`; requests from non-loopback peers are rejected with HTTP 403. It has no authentication or cross-origin contract. `/workflows` is authoritative for HTTP-capable flows, so CLI-only `explain` / `explain_logic` is intentionally unavailable through `/workflow/{name}`.
+
+## Vector index
+
+The vector index uses `technique_vectors.sqlite3` in the configured `chromadb_path`.
+The earlier Chroma index is left on disk. Existing catalog entries are still searchable
+through SQLite while the new index is incomplete. The existing `refresh` without
+`--skip-embeddings` rebuilds the index from the configured dataset and replaces the
+catalog with that dataset.
 
 ## Developer
 
