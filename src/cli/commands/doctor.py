@@ -5,6 +5,7 @@ import os
 import shutil
 import sqlite3
 import tempfile
+from contextlib import closing
 from pathlib import Path
 from typing import Any, Callable, cast
 
@@ -64,9 +65,13 @@ def inspect_doctor(
     except sqlite3.Error as exc:
         sqlite, rows = set(), []
         errors.append(f"sqlite: {exc}")
-    loader = chroma_names_loader or _load_chroma_names
+    collection = str(database.get("chromadb_collection", "techniques"))
     try:
-        chroma = loader(chroma_path)
+        chroma = (
+            chroma_names_loader(chroma_path)
+            if chroma_names_loader is not None
+            else _load_chroma_names(chroma_path, collection)
+        )
     except Exception as exc:
         chroma = None
         errors.append(f"chroma: {exc}")
@@ -141,16 +146,14 @@ def doctor(
         raise typer.Exit(code=1)
 
 
-def _load_chroma_names(path: Path) -> set[str] | None:
-    if not path.exists():
+def _load_chroma_names(path: Path, collection: str) -> set[str] | None:
+    db = path / "technique_vectors.sqlite3"
+    if not db.is_file():
         return None
-    try:
-        import chromadb
-
-        collection = chromadb.PersistentClient(path=str(path)).get_collection(
-            "techniques"
+    with closing(
+        sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True)
+    ) as connection:
+        identifiers = connection.execute(
+            "SELECT id FROM technique_vectors WHERE collection = ?", (collection,)
         )
-        snapshot = cast(dict[str, list[str]], collection.get(include=[]))
-        return set(snapshot["ids"])
-    except ImportError:
-        return None
+        return {str(row[0]) for row in identifiers}

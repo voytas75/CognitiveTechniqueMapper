@@ -21,9 +21,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-chroma = [
-    "chromadb>=0.5.0",
-]
+chroma = []
 
 dev = [
     "pytest>=8.2",

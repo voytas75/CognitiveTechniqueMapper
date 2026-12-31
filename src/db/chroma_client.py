@@ -1,29 +1,20 @@
-"""ChromaDB client utilities.
-
-Updates:
-    v0.1.0 - 2025-11-09 - Added module and method docstrings.
-"""
+"""SQLite-backed index for technique embeddings."""
 
 from __future__ import annotations
 
-import logging
+import json
+import sqlite3
+from contextlib import closing
 from dataclasses import dataclass
+from heapq import nsmallest
+from math import isfinite
 from pathlib import Path
-from typing import Any, Iterable, Mapping, Sequence, cast
-
-try:
-    import chromadb  # type: ignore
-    from chromadb.api import ClientAPI
-    from chromadb.api.models.Collection import Collection
-except ImportError as exc:  # pragma: no cover - guidance for missing dependency
-    raise RuntimeError(
-        "chromadb is required for ChromaClient. Install via `pip install chromadb`."
-    ) from exc
+from typing import Iterable, Mapping, Sequence, cast
 
 
 @dataclass(slots=True)
 class EmbeddingRecord:
-    """Embedding record container for ChromaDB operations."""
+    """A technique and its vector-search payload."""
 
     identifier: str
     embedding: Sequence[float]
@@ -32,80 +23,56 @@ class EmbeddingRecord:
 
 
 class ChromaClient:
-    """Wrapper around ChromaDB to manage technique embeddings."""
-
-    _logger = logging.getLogger(__name__)
+    """Store technique embeddings in SQLite using the existing index interface."""
 
     def __init__(self, persist_directory: str | Path, collection_name: str) -> None:
-        """Initialize the Chroma client instance.
-
-        Args:
-            persist_directory (str | Path): Directory for persistent storage.
-            collection_name (str): Name of the collection to operate on.
-        """
-
-        self._persist_directory = Path(persist_directory)
-        self._persist_directory.mkdir(parents=True, exist_ok=True)
-        self._collection_name = collection_name
-        self._client: ClientAPI | None = None
-        self._collection: Collection | None = None
-
-    @property
-    def client(self) -> ClientAPI:
-        """Return or instantiate the Chroma persistent client."""
-        if self._client is None:
-            self._client = chromadb.PersistentClient(path=str(self._persist_directory))
-        return self._client
-
-    @property
-    def collection(self) -> Collection:
-        """Return or create the target Chroma collection."""
-        if self._collection is None:
-            self._collection = self.client.get_or_create_collection(
-                self._collection_name
+        directory = Path(persist_directory)
+        directory.mkdir(parents=True, exist_ok=True)
+        self._path = directory / "technique_vectors.sqlite3"
+        self._name = collection_name
+        with closing(sqlite3.connect(self._path)) as db, db:
+            db.execute(
+                """
+                CREATE TABLE IF NOT EXISTS technique_vectors (
+                    collection TEXT NOT NULL,
+                    id TEXT NOT NULL,
+                    embedding TEXT NOT NULL,
+                    metadata TEXT NOT NULL,
+                    document TEXT,
+                    PRIMARY KEY(collection, id)
+                )
+                """
             )
-        return self._collection
 
     def upsert_embeddings(self, embeddings: Iterable[EmbeddingRecord]) -> None:
-        """Upsert embedding records into the collection.
-
-        Args:
-            embeddings (Iterable[EmbeddingRecord]): Records to insert or update.
-        """
-
-        ids: list[str] = []
-        vectors: list[list[float]] = []
-        metadatas: list[dict[str, str]] = []
-        documents: list[str | None] = []
-        for record in embeddings:
-            ids.append(record.identifier)
-            vectors.append(list(record.embedding))
-            metadatas.append(record.metadata or {})
-            documents.append(record.document)
-
-        try:
-            self.collection.upsert(
-                ids=ids,
-                embeddings=cast(Any, vectors),
-                metadatas=cast(Any, metadatas),
-                documents=cast(Any, documents),
+        """Insert or update records in a single transaction."""
+        batch = list(embeddings)
+        if not batch:
+            return
+        if any(
+            not row.embedding or not all(map(isfinite, row.embedding)) for row in batch
+        ):
+            raise ValueError("Invalid technique embedding.")
+        with closing(sqlite3.connect(self._path)) as db, db:
+            db.executemany(
+                """
+                INSERT INTO technique_vectors VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(collection, id) DO UPDATE SET
+                    embedding = excluded.embedding,
+                    metadata = excluded.metadata,
+                    document = excluded.document
+                """,
+                [
+                    (
+                        self._name,
+                        row.identifier,
+                        json.dumps(list(row.embedding)),
+                        json.dumps(row.metadata or {}),
+                        row.document,
+                    )
+                    for row in batch
+                ],
             )
-        except Exception as exc:  # pragma: no cover - recoverable path
-            if "dimension" in str(exc).lower():
-                self._logger.warning(
-                    "Resetting Chroma collection '%s' due to dimension mismatch: %s",
-                    self._collection_name,
-                    exc,
-                )
-                self._reset_collection()
-                self.collection.upsert(
-                    ids=ids,
-                    embeddings=cast(Any, vectors),
-                    metadatas=cast(Any, metadatas),
-                    documents=cast(Any, documents),
-                )
-            else:
-                raise
 
     def query(
         self,
@@ -113,50 +80,59 @@ class ChromaClient:
         n_results: int = 5,
         where: Mapping[str, object] | None = None,
     ) -> Mapping[str, Sequence[Sequence[object]]]:
-        """Query similar embeddings from the collection.
+        """Return matching rows by squared Euclidean distance."""
+        result: dict[str, list[list[object]]] = {
+            key: [] for key in ("ids", "metadatas", "documents", "distances")
+        }
+        with closing(sqlite3.connect(self._path)) as db:
+            rows = cast(
+                list[tuple[str, str, str, str | None]],
+                db.execute(
+                    "SELECT id, embedding, metadata, document FROM technique_vectors "
+                    "WHERE collection = ? ORDER BY id",
+                    (self._name,),
+                ).fetchall(),
+            )
 
-        Args:
-            query_embeddings (Sequence[Sequence[float]]): Query vectors.
-            n_results (int): Maximum number of results to return.
-            where (dict | None): Optional filter criteria.
+        entries: list[EmbeddingRecord] = []
+        for identifier, embedding, metadata, document in rows:
+            vector = cast(list[float], json.loads(embedding))
+            tags = cast(dict[str, str], json.loads(metadata))
+            if not where or all(tags.get(key) == value for key, value in where.items()):
+                entries.append(EmbeddingRecord(identifier, vector, tags, document))
 
-        Returns:
-            dict: Query response including IDs, documents, and metadata.
-        """
-
-        return cast(
-            Mapping[str, Sequence[Sequence[object]]],
-            self.collection.query(
-                query_embeddings=list(query_embeddings),
-                n_results=n_results,
-                where=cast(Any, where),
-            ),
-        )
+        for query in query_embeddings:
+            matches = nsmallest(
+                n_results,
+                (
+                    (sum((a - b) ** 2 for a, b in zip(query, row.embedding)), row)
+                    for row in entries
+                    if len(query) == len(row.embedding)
+                ),
+                key=lambda match: match[0],
+            )
+            result["ids"].append([row.identifier for _, row in matches])
+            result["metadatas"].append([row.metadata for _, row in matches])
+            result["documents"].append([row.document for _, row in matches])
+            result["distances"].append([distance for distance, _ in matches])
+        return result
 
     def delete(self, ids: Sequence[str]) -> None:
-        """Delete embeddings associated with the provided identifiers.
-
-        Args:
-            ids (Sequence[str]): Identifiers to remove from the collection.
-        """
-
-        self.collection.delete(ids=list(ids))
+        """Delete only the supplied identifiers from the configured collection."""
+        with closing(sqlite3.connect(self._path)) as db, db:
+            db.executemany(
+                "DELETE FROM technique_vectors WHERE collection = ? AND id = ?",
+                [(self._name, identifier) for identifier in ids],
+            )
 
     def list_ids(self) -> list[str]:
-        """Return all identifiers currently stored in the collection."""
-
-        snapshot = self.collection.get()
-        identifiers = cast(Sequence[object], snapshot.get("ids", []))
-        return [identifier for identifier in identifiers if isinstance(identifier, str)]
-
-    def _reset_collection(self) -> None:
-        try:
-            self.client.delete_collection(self._collection_name)
-        except Exception as exc:  # pragma: no cover - best effort cleanup
-            self._logger.debug(
-                "Failed to delete Chroma collection '%s': %s",
-                self._collection_name,
-                exc,
+        """Return identifiers from the configured collection."""
+        with closing(sqlite3.connect(self._path)) as db:
+            rows = cast(
+                list[tuple[str]],
+                db.execute(
+                    "SELECT id FROM technique_vectors WHERE collection = ? ORDER BY id",
+                    (self._name,),
+                ).fetchall(),
             )
-        finally:
-            self._collection = None
+        return [identifier for (identifier,) in rows]
