@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from traceback import format_exception
 from typing import Any, Dict
 
 import pytest
@@ -106,10 +107,12 @@ def test_embedding_gateway_falls_back_after_retries(
 
 
 def test_embedding_gateway_raises_when_no_fallback(
-    embedding_config: ConfigService, monkeypatch: pytest.MonkeyPatch
+    embedding_config: ConfigService,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     def failing_embedding(**kwargs: Any) -> Dict[str, Any]:
-        raise RuntimeError("persistent failure")
+        raise RuntimeError("private mock provider diagnostic")
 
     monkeypatch.setattr(
         "src.services.embedding_gateway.litellm_embedding", failing_embedding
@@ -123,5 +126,25 @@ def test_embedding_gateway_raises_when_no_fallback(
         reraise=True,
     )
 
+    with pytest.raises(EmbeddingGateway.EmbeddingGenerationError) as caught:
+        gateway.embed("example")
+
+    assert "private mock provider diagnostic" not in caplog.text
+    assert "private mock provider diagnostic" not in "".join(
+        format_exception(caught.value)
+    )
+
+
+def test_embedding_gateway_reports_missing_key_without_logging_its_name(
+    embedding_config: ConfigService,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    monkeypatch.delenv("AZURE_KEY")
+    gateway = EmbeddingGateway(config_service=embedding_config)
+
     with pytest.raises(EmbeddingGateway.EmbeddingGenerationError):
         gateway.embed("example")
+
+    assert "Embedding provider API key is not configured." in caplog.text
+    assert "AZURE_KEY" not in caplog.text

@@ -25,7 +25,6 @@ else:  # pragma: no cover - attribute may not exist on older versions
         pass
 
 from tenacity import (
-    RetryError,
     Retrying,
     retry_if_exception_type,
     stop_after_attempt,
@@ -98,12 +97,12 @@ class EmbeddingGateway:
 
         try:
             return self._invoke_litellm(texts_list)
-        except Exception as exc:
-            logger.warning("Embedding generation failed (%s); using fallback.", exc)
+        except Exception:
             if not self._use_fallback:
-                raise self.EmbeddingGenerationError(
-                    f"Embedding generation failed: {exc}"
-                ) from exc
+                message = "Embedding generation failed."
+                logger.error(message)
+                raise self.EmbeddingGenerationError(message) from None
+            logger.warning("Embedding generation failed; using fallback.")
             return [self._fallback_embedding(text) for text in texts_list]
 
     def _invoke_litellm(self, texts: Sequence[str]) -> List[List[float]]:
@@ -135,7 +134,7 @@ class EmbeddingGateway:
 
                 api_key = environ.get(api_key_env)
                 if not api_key:
-                    message = f"Environment variable '{api_key_env}' required for embeddings provider '{self._config.provider}'."
+                    message = "Embedding provider API key is not configured."
                     logger.error(message)
                     raise RuntimeError(message)
                 params.setdefault("api_key", api_key)
@@ -147,17 +146,7 @@ class EmbeddingGateway:
 
         params.setdefault("timeout", self.DEFAULT_TIMEOUT_SECONDS)
 
-        try:
-            response = self._execute_with_retry(params)
-        except RetryError as retry_error:
-            last_exc = retry_error.last_attempt.exception()
-            message = f"Embedding generation failed after retries: {last_exc}"
-            logger.error(message)
-            raise self.EmbeddingGenerationError(message) from last_exc
-        except Exception as exc:
-            message = f"Embedding generation failed: {exc}"
-            logger.error(message)
-            raise self.EmbeddingGenerationError(message) from exc
+        response = self._execute_with_retry(params)
 
         raw_data = response.get("data")
         if not isinstance(raw_data, list):

@@ -116,15 +116,14 @@ class LLMGateway:
 
         try:
             response = self._execute_with_retry(workflow, messages, params)
-        except RetryError as retry_error:  # pragma: no cover - relied on tests
-            last_exc = retry_error.last_attempt.exception()
-            message = f"LLM invocation failed for workflow '{workflow}' after retries: {last_exc}"
+        except RetryError:  # pragma: no cover - relied on tests
+            message = f"LLM invocation failed for workflow '{workflow}' after retries."
             logger.error(message)
-            raise self.LLMInvocationError(message) from last_exc
-        except Exception as exc:  # pragma: no cover - network/credential issues
-            message = f"LLM invocation failed for workflow '{workflow}': {exc}"
+            raise self.LLMInvocationError(message) from None
+        except Exception:  # pragma: no cover - network/credential issues
+            message = f"LLM invocation failed for workflow '{workflow}'."
             logger.error(message)
-            raise self.LLMInvocationError(message) from exc
+            raise self.LLMInvocationError(message) from None
 
         return self._extract_text_content(response)
 
@@ -211,7 +210,7 @@ class LLMGateway:
 
                 api_key = environ.get(api_key_env)
                 if not api_key:
-                    message = f"Environment variable '{api_key_env}' required for provider '{provider_name}'."
+                    message = "LLM provider API key is not configured."
                     logger.error(message)
                     raise RuntimeError(message)
                 params.setdefault("api_key", api_key)

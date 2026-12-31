@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from traceback import format_exception
 from typing import Any, Dict, List
 
 import pytest
@@ -113,7 +114,9 @@ def test_llm_gateway_retries_on_failure(
 
 
 def test_llm_gateway_raises_after_retry_exhaustion(
-    llm_config: ConfigService, monkeypatch: pytest.MonkeyPatch
+    llm_config: ConfigService,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     attempts = {"count": 0}
 
@@ -121,7 +124,7 @@ def test_llm_gateway_raises_after_retry_exhaustion(
         *, messages: List[Dict[str, str]], **kwargs: Any
     ) -> Dict[str, Any]:
         attempts["count"] += 1
-        raise RuntimeError("persistent failure")
+        raise RuntimeError("private mock provider diagnostic")
 
     monkeypatch.setattr("src.core.llm_gateway.completion", failing_completion)
 
@@ -133,7 +136,26 @@ def test_llm_gateway_raises_after_retry_exhaustion(
         reraise=True,
     )
 
-    with pytest.raises(LLMGateway.LLMInvocationError):
+    with pytest.raises(LLMGateway.LLMInvocationError) as caught:
         gateway.invoke("detect_technique", "prompt")
 
+    assert "private mock provider diagnostic" not in caplog.text
+    assert "private mock provider diagnostic" not in "".join(
+        format_exception(caught.value)
+    )
+
     assert attempts["count"] == 3
+
+
+def test_llm_gateway_reports_missing_key_without_logging_its_name(
+    llm_config: ConfigService,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    monkeypatch.delenv("AZURE_KEY")
+    gateway = LLMGateway(config_service=llm_config)
+
+    with pytest.raises(RuntimeError, match="LLM provider API key is not configured"):
+        gateway.invoke("detect_technique", "prompt")
+
+    assert "AZURE_KEY" not in caplog.text
